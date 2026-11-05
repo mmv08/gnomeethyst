@@ -2,6 +2,8 @@
 
 [Amethyst](https://github.com/ianyh/amethyst)-style dynamic tiling for GNOME Shell.
 
+Supports GNOME Shell 50 and 51 (including 51.1). Development requires Node.js 24 or newer and `glib-compile-schemas`.
+
 ## Demo
 
 ![Cycling through Gnomeethyst layouts](assets/demo.gif)
@@ -9,7 +11,7 @@
 ## Development
 
 ```bash
-npm install
+npm ci
 npm run verify
 ```
 
@@ -39,20 +41,20 @@ npm run install:extension
 
 The extension is installed as `gnomeethyst@local`.
 
-On GNOME Shell 50 Wayland, a newly installed local extension may not appear in `gnome-extensions list` until you log out and back in. After the shell sees it:
+On GNOME Shell 50/51 Wayland, log out and back in after installing or updating the extension. GNOME Shell caches extension metadata and JavaScript for the session, so toggling the extension alone does not load updated files. After logging back in:
 
 ```bash
 gnome-extensions enable gnomeethyst@local
 gnome-extensions info gnomeethyst@local
 ```
 
-For later code changes, reinstall and reload the extension:
+For later code changes, reinstall:
 
 ```bash
 npm run install:extension
-gnome-extensions disable gnomeethyst@local
-gnome-extensions enable gnomeethyst@local
 ```
+
+Then log out and back in again. If the extension was previously marked `OUT OF DATE`, the new session will pick up its updated compatibility metadata.
 
 Watch GNOME Shell logs while testing:
 
