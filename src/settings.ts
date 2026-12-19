@@ -1,5 +1,5 @@
 import type Gio from 'gi://Gio';
-import { DEFAULT_LAYOUT_CYCLE, isLayoutKey } from './layouts/registry';
+import { DEFAULT_LAYOUT_CYCLE, DEFAULT_LAYOUT_KEY, isLayoutKey } from './layouts/registry';
 import { clampMainPaneCount, clampRatio, type LayoutKey, type LayoutState } from './layouts/types';
 
 /**
@@ -53,14 +53,14 @@ export class GnomeethystSettings {
 
   get currentLayout(): LayoutKey {
     const key = this.settings.get_string('current-layout');
-    return isLayoutKey(key) ? key : DEFAULT_LAYOUT_CYCLE[0]!;
+    return isLayoutKey(key) ? key : DEFAULT_LAYOUT_KEY;
   }
 
   set currentLayout(value: LayoutKey) {
     this.settings.set_string('current-layout', value);
   }
 
-  get layoutCycle(): LayoutKey[] {
+  get layoutCycle(): readonly LayoutKey[] {
     const configured = this.settings.get_strv('layout-cycle').filter(isLayoutKey);
     return configured.length > 0 ? configured : DEFAULT_LAYOUT_CYCLE;
   }

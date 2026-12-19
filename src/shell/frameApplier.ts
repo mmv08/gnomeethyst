@@ -1,84 +1,81 @@
 import type Meta from 'gi://Meta';
 import type { Rect } from '../layouts/types';
 
-type GapValues = {
+export type GapValues = {
   innerGap: number;
   outerGap: number;
 };
 
 /**
- * Treats tiny frame differences as already applied.
- *
- * @internal
- * @remarks
- * Mutter and clients may round frame geometry slightly differently; chasing
- * sub-pixel differences would create unnecessary resize churn.
+ * Treats sub-2px frame differences as already applied so Mutter/client rounding
+ * does not cause resize churn.
  */
-function nearlyEqual(a: number, b: number): boolean {
-  return Math.abs(a - b) < 2;
+export function framesNearlyEqual(a: Rect, b: Rect): boolean {
+  return (
+    Math.abs(a.x - b.x) < 2 &&
+    Math.abs(a.y - b.y) < 2 &&
+    Math.abs(a.width - b.width) < 2 &&
+    Math.abs(a.height - b.height) < 2
+  );
 }
 
 /**
- * Applies inner and outer gaps to a layout assignment.
- *
- * @internal
- * @remarks
- * Outer gaps are only applied at the work-area boundary. Internal edges split
- * the configured gap so neighboring windows share the spacing evenly.
+ * Snaps layout edges to integer pixels and applies outer/inner gaps so
+ * neighboring tiles meet cleanly without 1px overlaps or seams.
  */
-function insetRect(rect: Rect, workArea: Rect, gaps: GapValues): Rect {
-  const left = rect.x <= workArea.x + 1 ? gaps.outerGap : Math.floor(gaps.innerGap / 2);
-  const top = rect.y <= workArea.y + 1 ? gaps.outerGap : Math.floor(gaps.innerGap / 2);
+export function computeWindowFrame(rect: Rect, workArea: Rect, gaps: GapValues): Rect {
+  const outer = Math.max(0, Math.round(gaps.outerGap));
+  const inner = Math.max(0, Math.round(gaps.innerGap));
+
+  const x1 = Math.round(rect.x);
+  const y1 = Math.round(rect.y);
+  const x2 = Math.round(rect.x + rect.width);
+  const y2 = Math.round(rect.y + rect.height);
+
+  const left = rect.x <= workArea.x + 1 ? outer : Math.floor(inner / 2);
+  const top = rect.y <= workArea.y + 1 ? outer : Math.floor(inner / 2);
   const right =
-    rect.x + rect.width >= workArea.x + workArea.width - 1
-      ? gaps.outerGap
-      : Math.ceil(gaps.innerGap / 2);
+    rect.x + rect.width >= workArea.x + workArea.width - 1 ? outer : Math.ceil(inner / 2);
   const bottom =
-    rect.y + rect.height >= workArea.y + workArea.height - 1
-      ? gaps.outerGap
-      : Math.ceil(gaps.innerGap / 2);
+    rect.y + rect.height >= workArea.y + workArea.height - 1 ? outer : Math.ceil(inner / 2);
+
+  const x = x1 + left;
+  const y = y1 + top;
 
   return {
-    x: rect.x + left,
-    y: rect.y + top,
-    width: Math.max(1, rect.width - left - right),
-    height: Math.max(1, rect.height - top - bottom),
+    x,
+    y,
+    width: Math.max(1, x2 - right - x),
+    height: Math.max(1, y2 - bottom - y),
   };
 }
 
-/**
- * Applies one computed layout frame to a GNOME Shell window.
- *
- * @remarks
- * Maximized windows must be unmaximized before Mutter accepts explicit frame
- * geometry. The near-equality check avoids fighting clients that report frame
- * sizes a pixel or two away from the requested value.
- */
+export type FrameApplicableWindow = Pick<
+  Meta.Window,
+  | 'get_frame_rect'
+  | 'maximizedHorizontally'
+  | 'maximizedVertically'
+  | 'unmaximize'
+  | 'move_resize_frame'
+>;
+
 export function applyWindowFrame(
-  window: Meta.Window,
+  window: FrameApplicableWindow,
   rect: Rect,
   workArea: Rect,
   gaps: GapValues,
-): void {
-  const destination = insetRect(rect, workArea, gaps);
-  const x = Math.round(destination.x);
-  const y = Math.round(destination.y);
-  const width = Math.round(destination.width);
-  const height = Math.round(destination.height);
+): boolean {
+  const target = computeWindowFrame(rect, workArea, gaps);
   const frame = window.get_frame_rect();
 
-  if (
-    nearlyEqual(frame.x, x) &&
-    nearlyEqual(frame.y, y) &&
-    nearlyEqual(frame.width, width) &&
-    nearlyEqual(frame.height, height)
-  ) {
-    return;
+  if (framesNearlyEqual(frame, target)) {
+    return false;
   }
 
   if (window.maximizedHorizontally || window.maximizedVertically) {
     window.unmaximize();
   }
 
-  window.move_resize_frame(false, x, y, width, height);
+  window.move_resize_frame(false, target.x, target.y, target.width, target.height);
+  return true;
 }

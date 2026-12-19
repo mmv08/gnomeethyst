@@ -3,7 +3,7 @@ import type Meta from 'gi://Meta';
 import type Mtk from 'gi://Mtk';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { getLayout } from '../layouts/registry';
-import type { LayoutKey, ManagedWindow, Rect } from '../layouts/types';
+import type { LayoutKey, Rect } from '../layouts/types';
 import type { GnomeethystSettings } from '../settings';
 import { WorkspaceStateStore, type ScopeState } from '../state/workspaceState';
 import {
@@ -311,12 +311,12 @@ export class ReflowController {
           .map((id) => windows.find((window) => windowId(window) === id))
           .filter((window): window is Meta.Window => window !== undefined);
         const workArea = rectFromMtk(Main.layoutManager.getWorkAreaForMonitor(monitorIndex));
-        const managedWindows: ManagedWindow[] = orderedWindows.map((window) => ({
-          id: windowId(window),
-          isFocused: window === global.display.focus_window,
-        }));
         const layout = getLayout(state.layoutKey);
-        const assignments = layout.assign(managedWindows, workArea, this.settings.layoutState);
+        const assignments = layout.assign(
+          orderedWindows.map(windowId),
+          workArea,
+          this.settings.layoutState,
+        );
 
         orderedWindows.forEach((window) => {
           const rect = assignments.get(windowId(window));

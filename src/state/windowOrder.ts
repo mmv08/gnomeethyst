@@ -1,75 +1,64 @@
-/**
- * Preserves known window order while admitting newly visible windows.
- *
- * @remarks
- * GNOME is the source of truth for which windows currently exist; this helper
- * only preserves the user-visible order choices Gnomeethyst owns.
- *
- * @example
- * reconcileWindowOrder(['b', 'a', 'missing'], ['a', 'b', 'c'])
- * // => ['b', 'a', 'c']
- */
-export function reconcileWindowOrder(existingIds: string[], visibleIds: string[]): string[] {
+export function reconcileWindowOrder(
+  existingIds: readonly string[],
+  visibleIds: readonly string[],
+): string[] {
   const visible = new Set(visibleIds);
-  const preserved = existingIds.filter((id) => visible.has(id));
-  const known = new Set(preserved);
-  const added = visibleIds.filter((id) => !known.has(id));
-  return [...preserved, ...added];
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const id of existingIds) {
+    if (visible.has(id) && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  for (const id of visibleIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
 }
 
-/**
- * Wraps indexes for cyclic focus and swap operations.
- *
- * @internal
- */
 export function wrapIndex(index: number, length: number): number {
   if (length <= 0) return -1;
   return ((index % length) + length) % length;
 }
 
-/**
- * Selects the neighboring id in a cyclic window order.
- *
- * @internal
- */
 export function nextIdInOrder(
-  ids: string[],
+  ids: readonly string[],
   currentId: string | undefined,
   delta: -1 | 1,
 ): string | undefined {
   if (ids.length === 0) return undefined;
-  const index = currentId ? ids.indexOf(currentId) : -1;
+  const index = currentId === undefined ? -1 : ids.indexOf(currentId);
+  if (index === -1) return delta > 0 ? ids[0] : ids[ids.length - 1];
   return ids[wrapIndex(index + delta, ids.length)];
 }
 
-/**
- * Swaps the focused window with its cyclic neighbor.
- *
- * @internal
- */
-export function swapInOrder(ids: string[], currentId: string, delta: -1 | 1): string[] {
+export function swapInOrder(ids: readonly string[], currentId: string, delta: -1 | 1): string[] {
   const currentIndex = ids.indexOf(currentId);
-  if (currentIndex === -1 || ids.length < 2) return ids;
+  if (currentIndex === -1 || ids.length < 2) return [...ids];
 
   const otherIndex = wrapIndex(currentIndex + delta, ids.length);
+  const current = ids[currentIndex];
+  const other = ids[otherIndex];
+  if (current === undefined || other === undefined) return [...ids];
+
   const next = [...ids];
-  const current = next[currentIndex]!;
-  next[currentIndex] = next[otherIndex]!;
+  next[currentIndex] = other;
   next[otherIndex] = current;
   return next;
 }
 
-/**
- * Promotes the focused window into the main position.
- *
- * @internal
- */
-export function swapWithMain(ids: string[], currentId: string): string[] {
+export function swapWithMain(ids: readonly string[], currentId: string): string[] {
   const currentIndex = ids.indexOf(currentId);
-  if (currentIndex <= 0) return ids;
+  const first = ids[0];
+  if (currentIndex <= 0 || first === undefined) return [...ids];
 
   const next = [...ids];
-  next[currentIndex] = next[0]!;
+  next[currentIndex] = first;
   next[0] = currentId;
   return next;
 }
