@@ -1,10 +1,7 @@
-import GLib from 'gi://GLib';
-import Meta from 'gi://Meta';
-import type Mtk from 'gi://Mtk';
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import type Meta from 'gi://Meta';
 import { getLayout } from '../layouts/registry';
 import type { LayoutKey, Rect } from '../layouts/types';
-import type { GnomeethystSettings } from '../settings';
+import type { GnomeethystSettings, SettingsBackend } from '../settings';
 import {
   nextIdInOrder,
   reconcileWindowOrder,
@@ -12,9 +9,14 @@ import {
   swapWithMain,
 } from '../state/windowOrder';
 import { WorkspaceStateStore } from '../state/workspaceState';
-import { applyWindowFrame, computeWindowFrame, framesNearlyEqual } from './frameApplier';
-import { SignalStore } from './signalStore';
-import { shouldManageWindow, windowId } from './windowFilters';
+import {
+  applyWindowFrame,
+  computeWindowFrame,
+  type FrameApplicableWindow,
+  framesNearlyEqual,
+} from './frameApplier';
+import { type SignalEmitter, SignalStore } from './signalStore';
+import { type FilterableWindow, shouldManageWindow, windowId } from './windowFilters';
 
 const REFLOW_DEBOUNCE_MS = 80;
 const MAIN_PANE_RATIO_STEP = 0.05;
@@ -30,28 +32,53 @@ const REFLOW_SETTINGS_KEYS = [
   'outer-gap',
 ] as const;
 
+export type ReflowWindow = FrameApplicableWindow &
+  FilterableWindow &
+  SignalEmitter &
+  Pick<Meta.Window, 'get_stable_sequence' | 'get_monitor' | 'raise'>;
+
+export type ReflowWorkspace<TWindow extends ReflowWindow = ReflowWindow> = {
+  list_windows(): TWindow[];
+};
+
+export type ReflowHost<TWindow extends ReflowWindow = ReflowWindow> = {
+  display: SignalEmitter & { readonly focus_window: TWindow | null };
+  workspaceManager: SignalEmitter & {
+    get_active_workspace(): ReflowWorkspace<TWindow>;
+    get_active_workspace_index(): number;
+  };
+  windowManager: SignalEmitter;
+  layoutManager: SignalEmitter & {
+    readonly monitors: ReadonlyArray<{ readonly index: number }>;
+    readonly primaryIndex: number;
+    getWorkAreaForMonitor(index: number): Rect;
+  };
+  normalWindowType: Meta.WindowType;
+  isOverviewVisible(): boolean;
+  getWindowActors(): ReadonlyArray<{ readonly metaWindow: TWindow | null }>;
+  activateWindow(window: TWindow): void;
+  notify(title: string, body: string): void;
+  setTimeout(ms: number, callback: () => void): number;
+  clearTimeout(id: number): void;
+};
+
 type AppliedAttempt = {
   target: Rect;
   lastFrame: Rect;
   attempts: number;
 };
 
-type FocusedScopeContext = {
-  focused: Meta.Window | null;
+type FocusedScopeContext<TWindow extends ReflowWindow> = {
+  focused: TWindow | null;
   focusedId: string | undefined;
   workspaceIndex: number;
   monitorIndex: number;
   orderedIds: string[];
-  windows: Meta.Window[];
+  windows: TWindow[];
 };
 
-function rectFromMtk(rect: Mtk.Rectangle): Rect {
-  return {
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-  };
+function copyRect(rect: Rect): Rect {
+  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
 }
 
 function rectsEqual(a: Rect, b: Rect): boolean {
@@ -64,7 +91,10 @@ function rectsEqual(a: Rect, b: Rect): boolean {
  * Reflow is pull-based and debounced: every pass queries GNOME's current visible
  * windows, reconciles saved order, and computes target frames from pure layout math.
  */
-export class ReflowController {
+export class ReflowController<
+  TWindow extends ReflowWindow = Meta.Window,
+  TSettings extends SettingsBackend = SettingsBackend,
+> {
   private readonly signals = new SignalStore();
   private readonly state = new WorkspaceStateStore();
   private readonly lastApplied = new Map<string, AppliedAttempt>();
@@ -73,30 +103,33 @@ export class ReflowController {
   private inGrabOp = false;
   private layoutChangedCallback: ((layoutName: string, enabled: boolean) => void) | null = null;
 
-  constructor(private readonly settings: GnomeethystSettings) {}
+  constructor(
+    private readonly settings: GnomeethystSettings<TSettings>,
+    private readonly host: ReflowHost<TWindow>,
+  ) {}
 
   enable(): void {
-    this.signals.connect(global.display, 'window-created', (_display, window) => {
-      if (window) this.watchWindow(window as Meta.Window);
+    this.signals.connect(this.host.display, 'window-created', (_display, window) => {
+      if (window) this.watchWindow(window as TWindow);
       this.scheduleReflow();
     });
-    this.signals.connect(global.display, 'workareas-changed', () => this.forceReflow());
-    this.signals.connect(global.display, 'grab-op-begin', () => {
+    this.signals.connect(this.host.display, 'workareas-changed', () => this.forceReflow());
+    this.signals.connect(this.host.display, 'grab-op-begin', () => {
       this.inGrabOp = true;
       this.cancelScheduledReflow();
     });
-    this.signals.connect(global.display, 'grab-op-end', () => {
+    this.signals.connect(this.host.display, 'grab-op-end', () => {
       this.inGrabOp = false;
       this.forceReflow();
     });
-    this.signals.connect(global.display, 'window-entered-monitor', () => this.scheduleReflow());
-    this.signals.connect(global.display, 'window-left-monitor', () => this.scheduleReflow());
-    this.signals.connect(Main.layoutManager, 'monitors-changed', () => this.forceReflow());
-    this.signals.connect(global.workspace_manager, 'active-workspace-changed', () =>
+    this.signals.connect(this.host.display, 'window-entered-monitor', () => this.scheduleReflow());
+    this.signals.connect(this.host.display, 'window-left-monitor', () => this.scheduleReflow());
+    this.signals.connect(this.host.layoutManager, 'monitors-changed', () => this.forceReflow());
+    this.signals.connect(this.host.workspaceManager, 'active-workspace-changed', () =>
       this.forceReflow(),
     );
-    this.signals.connect(global.window_manager, 'minimize', () => this.scheduleReflow());
-    this.signals.connect(global.window_manager, 'unminimize', () => this.scheduleReflow());
+    this.signals.connect(this.host.windowManager, 'minimize', () => this.scheduleReflow());
+    this.signals.connect(this.host.windowManager, 'unminimize', () => this.scheduleReflow());
 
     for (const key of REFLOW_SETTINGS_KEYS) {
       this.signals.connect(this.settings.settings, `changed::${key}`, () => {
@@ -105,7 +138,7 @@ export class ReflowController {
       });
     }
 
-    for (const actor of global.get_window_actors()) {
+    for (const actor of this.host.getWindowActors()) {
       if (actor.metaWindow) this.watchWindow(actor.metaWindow);
     }
     this.forceReflow();
@@ -129,10 +162,9 @@ export class ReflowController {
     if (this.applyingFrames || this.inGrabOp) return;
     this.cancelScheduledReflow();
 
-    this.reflowTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REFLOW_DEBOUNCE_MS, () => {
+    this.reflowTimerId = this.host.setTimeout(REFLOW_DEBOUNCE_MS, () => {
       this.reflowTimerId = 0;
       this.reflow();
-      return GLib.SOURCE_REMOVE;
     });
   }
 
@@ -177,7 +209,7 @@ export class ReflowController {
 
     const nextId = nextIdInOrder(scope.orderedIds, scope.focusedId, delta);
     const nextWindow = nextId ? scope.windows.find((w) => windowId(w) === nextId) : undefined;
-    if (nextWindow) Main.activateWindow(nextWindow, global.get_current_time());
+    if (nextWindow) this.host.activateWindow(nextWindow);
   }
 
   swapWindow(delta: -1 | 1): void {
@@ -205,8 +237,8 @@ export class ReflowController {
   }
 
   toggleFloat(): void {
-    const focused = global.display.focus_window;
-    if (!focused || !shouldManageWindow(focused, Meta.WindowType.NORMAL)) return;
+    const focused = this.host.display.focus_window;
+    if (!focused || !shouldManageWindow(focused, this.host.normalWindowType)) return;
 
     const id = windowId(focused);
     this.state.toggleFloating(id);
@@ -222,7 +254,7 @@ export class ReflowController {
 
   displayCurrentLayout(): void {
     const layout = getLayout(this.settings.currentLayout);
-    Main.notify('Gnomeethyst', `${layout.name}${this.settings.tilingEnabled ? '' : ' (off)'}`);
+    this.host.notify('Gnomeethyst', `${layout.name}${this.settings.tilingEnabled ? '' : ' (off)'}`);
     this.emitLayoutChanged();
   }
 
@@ -230,15 +262,15 @@ export class ReflowController {
     this.emitLayoutChanged();
     if (!this.settings.tilingEnabled || this.inGrabOp) return;
 
-    const workspace = global.workspace_manager.get_active_workspace();
-    const workspaceIndex = global.workspace_manager.get_active_workspace_index();
-    const monitors = Main.layoutManager.monitors;
+    const workspace = this.host.workspaceManager.get_active_workspace();
+    const workspaceIndex = this.host.workspaceManager.get_active_workspace_index();
+    const monitors = this.host.layoutManager.monitors;
     if (monitors.length === 0) return;
 
     const layout = getLayout(this.settings.currentLayout);
     const layoutState = this.settings.layoutState;
     const gaps = { innerGap: this.settings.innerGap, outerGap: this.settings.outerGap };
-    const focusedWindow = global.display.focus_window;
+    const focusedWindow = this.host.display.focus_window;
 
     this.applyingFrames = true;
     try {
@@ -251,7 +283,7 @@ export class ReflowController {
         ]);
         this.state.setOrder(workspaceIndex, monitorIndex, orderedIds);
 
-        const workArea = rectFromMtk(Main.layoutManager.getWorkAreaForMonitor(monitorIndex));
+        const workArea = copyRect(this.host.layoutManager.getWorkAreaForMonitor(monitorIndex));
         const assignments = layout.assign(orderedIds, workArea, layoutState);
 
         for (const id of orderedIds) {
@@ -263,7 +295,7 @@ export class ReflowController {
 
         if (
           layout.key === 'fullscreen' &&
-          !Main.overview.visible &&
+          !this.host.isOverviewVisible() &&
           focusedWindow &&
           windowsById.has(windowId(focusedWindow))
         ) {
@@ -281,13 +313,13 @@ export class ReflowController {
    */
   private applyFrameGuarded(
     id: string,
-    window: Meta.Window,
+    window: TWindow,
     rect: Rect,
     workArea: Rect,
     gaps: { innerGap: number; outerGap: number },
   ): void {
     const target = computeWindowFrame(rect, workArea, gaps);
-    const currentFrame = rectFromMtk(window.get_frame_rect());
+    const currentFrame = copyRect(window.get_frame_rect());
 
     if (framesNearlyEqual(currentFrame, target)) {
       this.lastApplied.delete(id);
@@ -313,7 +345,7 @@ export class ReflowController {
 
   private cancelScheduledReflow(): void {
     if (this.reflowTimerId) {
-      GLib.source_remove(this.reflowTimerId);
+      this.host.clearTimeout(this.reflowTimerId);
       this.reflowTimerId = 0;
     }
   }
@@ -323,7 +355,7 @@ export class ReflowController {
     this.layoutChangedCallback?.(layout.name, this.settings.tilingEnabled);
   }
 
-  private watchWindow(window: Meta.Window): void {
+  private watchWindow(window: TWindow): void {
     if (this.signals.has(window)) return;
 
     const id = windowId(window);
@@ -340,15 +372,17 @@ export class ReflowController {
     this.signals.connect(window, 'notify::fullscreen', () => this.forceReflow());
   }
 
-  private focusedScopeContext(): FocusedScopeContext | null {
-    const focused = global.display.focus_window;
+  private focusedScopeContext(): FocusedScopeContext<TWindow> | null {
+    const focused = this.host.display.focus_window;
     const rawMonitor = focused?.get_monitor();
     const monitorIndex =
-      rawMonitor !== undefined && rawMonitor >= 0 ? rawMonitor : Main.layoutManager.primaryIndex;
+      rawMonitor !== undefined && rawMonitor >= 0
+        ? rawMonitor
+        : this.host.layoutManager.primaryIndex;
     if (monitorIndex < 0) return null;
 
-    const workspace = global.workspace_manager.get_active_workspace();
-    const workspaceIndex = global.workspace_manager.get_active_workspace_index();
+    const workspace = this.host.workspaceManager.get_active_workspace();
+    const workspaceIndex = this.host.workspaceManager.get_active_workspace_index();
     const windows = this.tiledWindowsForScope(workspace, monitorIndex);
     const orderedIds = reconcileWindowOrder(
       this.state.getOrder(workspaceIndex, monitorIndex),
@@ -366,11 +400,14 @@ export class ReflowController {
     };
   }
 
-  private tiledWindowsForScope(workspace: Meta.Workspace, monitorIndex: number): Meta.Window[] {
+  private tiledWindowsForScope(
+    workspace: ReflowWorkspace<TWindow>,
+    monitorIndex: number,
+  ): TWindow[] {
     return workspace
       .list_windows()
       .filter((window) => window.get_monitor() === monitorIndex)
-      .filter((window) => shouldManageWindow(window, Meta.WindowType.NORMAL))
+      .filter((window) => shouldManageWindow(window, this.host.normalWindowType))
       .filter((window) => !this.state.isFloating(windowId(window)));
   }
 }
