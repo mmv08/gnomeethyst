@@ -25,7 +25,7 @@ export default class GnomeethystExtension extends Extension {
       this.reflowController = new ReflowController(this.settingsWrapper);
       this.indicator = new PanelIndicator({
         onDisableExtension: () => Main.extensionManager.disableExtension(this.uuid),
-        onReflow: () => this.reflowController?.scheduleReflow(),
+        onReflow: () => this.reflowController?.forceReflow(),
         onToggleTiling: () => this.reflowController?.toggleTiling(),
       });
       this.reflowController.onLayoutChanged((layoutName, enabled) => {
@@ -53,7 +53,7 @@ export default class GnomeethystExtension extends Extension {
         'swap-main': () => this.reflowController?.swapFocusedWithMain(),
         'toggle-float': () => this.reflowController?.toggleFloat(),
         'toggle-tiling': () => this.reflowController?.toggleTiling(),
-        reflow: () => this.reflowController?.scheduleReflow(),
+        reflow: () => this.reflowController?.forceReflow(),
         'display-current-layout': () => this.reflowController?.displayCurrentLayout(),
       });
 

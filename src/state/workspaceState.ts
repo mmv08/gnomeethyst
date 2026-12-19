@@ -1,49 +1,46 @@
-import { DEFAULT_LAYOUT_KEY } from '../layouts/registry';
-import type { LayoutKey } from '../layouts/types';
-
-/**
- * Session-state bucket for one workspace/monitor pair.
- */
 export type ScopeKey = `${number}:${number}`;
 
 /**
- * Mutable state Gnomeethyst owns for one tiling scope.
- *
- * @remarks
- * Window membership is still rebuilt from GNOME on every reflow. This state
- * stores only order, layout choice, and session-local floating decisions.
- */
-export type ScopeState = {
-  layoutKey: LayoutKey;
-  orderedWindowIds: string[];
-  floatingWindowIds: Set<string>;
-};
-
-/**
- * Lazily creates workspace/monitor state.
- *
- * @remarks
- * Workspace indexes are intentionally simple for the MVP. If dynamic workspace
- * identity becomes a problem, this is the narrow place to evolve the key.
+ * Session state for window ordering per (workspace, monitor) scope and floating windows.
+ * Scopes stay keyed by workspace/monitor so per-scope layouts can be added easily later.
  */
 export class WorkspaceStateStore {
-  private readonly scopes = new Map<ScopeKey, ScopeState>();
+  private readonly orders = new Map<ScopeKey, string[]>();
+  private readonly floating = new Set<string>();
 
-  get(workspaceIndex: number, monitorIndex: number): ScopeState {
-    const key = `${workspaceIndex}:${monitorIndex}` as ScopeKey;
-    let state = this.scopes.get(key);
-    if (!state) {
-      state = {
-        layoutKey: DEFAULT_LAYOUT_KEY,
-        orderedWindowIds: [],
-        floatingWindowIds: new Set(),
-      };
-      this.scopes.set(key, state);
+  getOrder(workspaceIndex: number, monitorIndex: number): string[] {
+    const key: ScopeKey = `${workspaceIndex}:${monitorIndex}`;
+    const existing = this.orders.get(key);
+    if (existing) return existing;
+
+    const initial: string[] = [];
+    this.orders.set(key, initial);
+    return initial;
+  }
+
+  setOrder(workspaceIndex: number, monitorIndex: number, ids: string[]): void {
+    this.orders.set(`${workspaceIndex}:${monitorIndex}`, ids);
+  }
+
+  isFloating(windowId: string): boolean {
+    return this.floating.has(windowId);
+  }
+
+  toggleFloating(windowId: string): boolean {
+    if (this.floating.has(windowId)) {
+      this.floating.delete(windowId);
+      return false;
     }
-    return state;
+    this.floating.add(windowId);
+    return true;
+  }
+
+  removeWindow(windowId: string): void {
+    this.floating.delete(windowId);
   }
 
   reset(): void {
-    this.scopes.clear();
+    this.orders.clear();
+    this.floating.clear();
   }
 }
