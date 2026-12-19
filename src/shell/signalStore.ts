@@ -1,30 +1,43 @@
-type Connectable = {
+export type SignalEmitter = {
   connect(signal: string, callback: (...args: unknown[]) => void): number;
   disconnect(id: number): void;
 };
 
 /**
- * Small lifecycle helper for GNOME/GObject signal subscriptions.
- *
- * @remarks
- * Extensions are reloaded in-process during development. Centralizing signal
- * ids makes disable cleanup less error-prone and prevents callbacks from stale
- * extension instances.
+ * Tracks GObject signal subscriptions across global Shell objects and individual windows
+ * so teardown during extension disable/reload is deterministic.
  */
 export class SignalStore {
-  private readonly entries: Array<{ object: Connectable; id: number }> = [];
+  private readonly signals = new Map<SignalEmitter, number[]>();
 
-  connect(object: Connectable, signal: string, callback: (...args: unknown[]) => void): void {
-    this.entries.push({ object, id: object.connect(signal, callback) });
+  connect(object: SignalEmitter, signal: string, callback: (...args: unknown[]) => void): void {
+    const ids = this.signals.get(object) ?? [];
+    ids.push(object.connect(signal, callback));
+    this.signals.set(object, ids);
   }
 
-  /**
-   * Disconnects all stored subscriptions in reverse registration order.
-   */
+  has(object: SignalEmitter): boolean {
+    return this.signals.has(object);
+  }
+
+  disconnect(object: SignalEmitter): void {
+    const ids = this.signals.get(object);
+    if (!ids) return;
+    this.signals.delete(object);
+    for (let i = ids.length - 1; i >= 0; i -= 1) {
+      const id = ids[i];
+      if (id !== undefined) object.disconnect(id);
+    }
+  }
+
   disconnectAll(): void {
-    while (this.entries.length > 0) {
-      const entry = this.entries.pop();
-      if (entry) entry.object.disconnect(entry.id);
+    const entries = [...this.signals.entries()].reverse();
+    this.signals.clear();
+    for (const [object, ids] of entries) {
+      for (let i = ids.length - 1; i >= 0; i -= 1) {
+        const id = ids[i];
+        if (id !== undefined) object.disconnect(id);
+      }
     }
   }
 }

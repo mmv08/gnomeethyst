@@ -2,13 +2,6 @@ import type Gio from 'gi://Gio';
 import { DEFAULT_LAYOUT_CYCLE, DEFAULT_LAYOUT_KEY, isLayoutKey } from './layouts/registry';
 import { clampMainPaneCount, clampRatio, type LayoutKey, type LayoutState } from './layouts/types';
 
-/**
- * GSettings key names that are registered as GNOME Shell keybindings.
- *
- * @remarks
- * The schema stores shortcuts as string arrays. Keeping this list central lets
- * registration and cleanup stay symmetrical as commands are added.
- */
 export const keybindings = [
   'cycle-layout-forward',
   'cycle-layout-backward',
@@ -33,15 +26,25 @@ export const keybindings = [
   'display-current-layout',
 ] as const;
 
-/**
- * Typed facade over the extension's GSettings schema.
- *
- * @remarks
- * The wrapper clamps layout values at the boundary so layout implementations
- * can stay focused on geometry rather than schema validation.
- */
-export class GnomeethystSettings {
-  constructor(readonly settings: Gio.Settings) {}
+export type KeybindingName = (typeof keybindings)[number];
+
+export type SettingsBackend = Pick<
+  Gio.Settings,
+  | 'get_boolean'
+  | 'set_boolean'
+  | 'get_string'
+  | 'set_string'
+  | 'get_strv'
+  | 'get_double'
+  | 'set_double'
+  | 'get_int'
+  | 'set_int'
+  | 'connect'
+  | 'disconnect'
+>;
+
+export class GnomeethystSettings<TSettings extends SettingsBackend = Gio.Settings> {
+  constructor(readonly settings: TSettings) {}
 
   get tilingEnabled(): boolean {
     return this.settings.get_boolean('tiling-enabled');

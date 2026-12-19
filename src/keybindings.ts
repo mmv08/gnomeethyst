@@ -1,51 +1,35 @@
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import { keybindings, type GnomeethystSettings } from './settings';
+import { type GnomeethystSettings, type KeybindingName, keybindings } from './settings';
 
-type BindingHandler = () => void;
+export type BindingHandler = () => void;
 
-/**
- * Owns GNOME Shell keybinding registration for the extension lifecycle.
- *
- * @remarks
- * `Main.wm.addKeybinding` is global shell state. Tracking the names we register
- * keeps disable/reload cleanup deterministic during extension development.
- */
 export class Keybindings {
-  private readonly registered = new Set<string>();
+  private readonly registered = new Set<KeybindingName>();
 
   constructor(
     private readonly settings: GnomeethystSettings,
-    private readonly handlers: Partial<Record<(typeof keybindings)[number], BindingHandler>>,
+    private readonly handlers: Record<KeybindingName, BindingHandler>,
   ) {}
 
-  /**
-   * Registers configured handlers against GSettings-backed shortcuts.
-   */
   enable(): void {
-    keybindings.forEach((name) => {
-      const handler = this.handlers[name];
-      if (!handler) return;
-
+    for (const name of keybindings) {
       Main.wm.addKeybinding(
         name,
         this.settings.settings,
         Meta.KeyBindingFlags.NONE,
         Shell.ActionMode.NORMAL,
-        handler,
+        this.handlers[name],
       );
       this.registered.add(name);
-    });
+    }
   }
 
-  /**
-   * Removes only bindings this instance registered.
-   */
   destroy(): void {
-    this.registered.forEach((name) => {
+    for (const name of this.registered) {
       Main.wm.removeKeybinding(name);
-    });
+    }
     this.registered.clear();
   }
 }
