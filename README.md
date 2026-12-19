@@ -2,7 +2,7 @@
 
 [Amethyst](https://github.com/ianyh/amethyst)-style dynamic tiling for GNOME Shell.
 
-Supports GNOME Shell 50 and 51 (tested on 51.2 Wayland). Development requires Node.js 24+ and `glib-compile-schemas`.
+Supports GNOME Shell 50 and 51 (tested on 51.2 Wayland). Development requires Node.js 26 LTS (or newer) and `glib-compile-schemas`.
 
 ## Demo
 
