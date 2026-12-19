@@ -2,21 +2,16 @@ export function reconcileWindowOrder(
   existingIds: readonly string[],
   visibleIds: readonly string[],
 ): string[] {
-  const visible = new Set(visibleIds);
+  if (visibleIds.length === 0) return [];
+
+  const remaining = new Set(visibleIds);
   const result: string[] = [];
-  const seen = new Set<string>();
 
   for (const id of existingIds) {
-    if (visible.has(id) && !seen.has(id)) {
-      seen.add(id);
-      result.push(id);
-    }
+    if (remaining.delete(id)) result.push(id);
   }
-  for (const id of visibleIds) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      result.push(id);
-    }
+  for (const id of remaining) {
+    result.push(id);
   }
   return result;
 }

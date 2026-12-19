@@ -186,6 +186,8 @@ function createHarness(options: { monitors?: Array<{ index: number; workArea: Re
   let activeWorkspaceIndex = 0;
   let overviewVisible = false;
   let nextTimerId = 1;
+  let timerCreates = 0;
+  let timerClears = 0;
   const timers = new Map<number, () => void>();
   const activated: FakeWindow[] = [];
   const notifications: Array<{ title: string; body: string }> = [];
@@ -224,12 +226,14 @@ function createHarness(options: { monitors?: Array<{ index: number; workArea: Re
       notifications.push({ title, body });
     },
     setTimeout: (_ms, cb) => {
+      timerCreates += 1;
       const id = nextTimerId;
       nextTimerId += 1;
       timers.set(id, cb);
       return id;
     },
     clearTimeout: (id) => {
+      timerClears += 1;
       timers.delete(id);
     },
   };
@@ -246,6 +250,9 @@ function createHarness(options: { monitors?: Array<{ index: number; workArea: Re
     layoutManager,
     windows,
     timers,
+    get timerStats() {
+      return { creates: timerCreates, clears: timerClears };
+    },
     activated,
     notifications,
     setOverviewVisible(value: boolean) {
@@ -271,10 +278,13 @@ test('ReflowController debounces bursty window signals and tiles existing window
   h.controller.enable();
   assert.equal(h.timers.size, 1);
 
-  // Rapid position/size bursts collapse into one scheduled timer.
-  w1.emit('position-changed');
-  w2.emit('size-changed');
+  // Rapid position/size bursts coalesce onto the existing timer without cancel/re-arm churn.
+  for (let i = 0; i < 50; i += 1) {
+    w1.emit('position-changed');
+    w2.emit('size-changed');
+  }
   assert.equal(h.timers.size, 1);
+  assert.deepEqual(h.timerStats, { creates: 1, clears: 0 });
 
   h.flushTimers();
   assert.deepEqual(w1.frame, { x: 0, y: 0, width: 500, height: 800 });
@@ -517,4 +527,26 @@ test('destroy cancels timers, disconnects all global and window signals, and cle
   const callsBefore = callbackCalls;
   h.controller.displayCurrentLayout();
   assert.equal(callbackCalls, callsBefore);
+});
+
+test('onLayoutChanged suppresses duplicate unchanged emissions during steady-state reflows', () => {
+  const h = createHarness();
+  const w1 = new FakeWindow(1);
+  h.windows.push(w1);
+
+  const updates: Array<[string, boolean]> = [];
+  h.controller.onLayoutChanged((name, enabled) => updates.push([name, enabled]));
+  h.controller.enable();
+  h.flushTimers();
+  h.controller.reflow();
+  h.controller.reflow();
+
+  assert.deepEqual(updates, [['Tall', true]]);
+
+  h.controller.selectLayout('wide');
+  h.flushTimers();
+  assert.deepEqual(updates, [
+    ['Tall', true],
+    ['Wide', true],
+  ]);
 });

@@ -12,31 +12,39 @@ export const threeColumnMidFocusLayout: DynamicLayout = {
   key: '3column-mid-focus',
   name: '3Column Mid Focus',
   assign(windowIds, workArea) {
-    const [mainId, ...rest] = windowIds;
     const assignments = new Map<string, Rect>();
+    const mainId = windowIds[0];
     if (mainId === undefined) return assignments;
 
     if (workArea.width < SMALL_SCREEN_WIDTH) {
       const mainWidth = workArea.width * SMALL_SCREEN_MAIN_WIDTH_RATIO;
       assignments.set(mainId, { ...workArea, width: mainWidth });
-      assignStack(
-        assignments,
-        rest,
-        {
-          x: workArea.x + mainWidth,
-          y: workArea.y,
-          width: workArea.width - mainWidth,
-          height: workArea.height,
-        },
-        'vertical',
-      );
+      if (windowIds.length > 1) {
+        assignStack(
+          assignments,
+          windowIds.slice(1),
+          {
+            x: workArea.x + mainWidth,
+            y: workArea.y,
+            width: workArea.width - mainWidth,
+            height: workArea.height,
+          },
+          'vertical',
+        );
+      }
       return assignments;
     }
 
     const mainWidth = workArea.width * MAIN_WIDTH_RATIO;
     const sideWidth = (workArea.width - mainWidth) / 2;
-    const leftIds = rest.filter((_, index) => index % 2 === 0);
-    const rightIds = rest.filter((_, index) => index % 2 === 1);
+    const leftIds: string[] = [];
+    const rightIds: string[] = [];
+    for (let i = 1; i < windowIds.length; i += 1) {
+      const id = windowIds[i];
+      if (id === undefined) continue;
+      if ((i - 1) % 2 === 0) leftIds.push(id);
+      else rightIds.push(id);
+    }
 
     assignStack(assignments, leftIds, { ...workArea, width: sideWidth }, 'vertical');
     assignments.set(mainId, { ...workArea, x: workArea.x + sideWidth, width: mainWidth });
