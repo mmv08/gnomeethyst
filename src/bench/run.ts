@@ -1,18 +1,16 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 import { type BindingHandler, Keybindings } from '../keybindings';
-import { DEFAULT_LAYOUT_CYCLE, getLayout } from '../layouts/registry';
-import { DEFAULT_LAYOUT_STATE, type LayoutKey, type Rect } from '../layouts/types';
+import { DEFAULT_LAYOUT_CYCLE } from '../layouts/registry';
+import type { LayoutKey, Rect } from '../layouts/types';
 import {
   GnomeethystSettings,
   type KeybindingName,
   keybindings,
   type SettingsBackend,
 } from '../settings';
-import { computeWindowFrame } from '../shell/frameApplier';
 import { ReflowController, type ReflowHost, type ReflowWindow } from '../shell/reflowController';
 import type { SignalEmitter } from '../shell/signalStore';
-import { reconcileWindowOrder } from '../state/windowOrder';
 
 type GcMemoryInfo = {
   gcBytes: number;
@@ -60,12 +58,12 @@ type TickBenchmarkResult = {
   majorGCs: number;
 };
 
-type MicroBenchmarkResult = {
-  name: string;
-  ops: number;
-  meanUs: number;
-  p50Us: number;
-  opsPerSec: number;
+type BenchReport = {
+  runtime: string;
+  processMemory: ProcessMemorySnapshot;
+  idleMemory: IdleMemorySample[];
+  retileBenchmarks: TickBenchmarkResult[];
+  soak: SoakResult;
 };
 
 type SoakResult = {
@@ -81,15 +79,6 @@ type SoakResult = {
   minorGCs: number;
   majorGCs: number;
   leakedWindowHandlers: number;
-};
-
-type BenchReport = {
-  runtime: string;
-  processMemory: ProcessMemorySnapshot;
-  idleMemory: IdleMemorySample[];
-  tickBenchmarks: TickBenchmarkResult[];
-  microBenchmarks: MicroBenchmarkResult[];
-  soak: SoakResult;
 };
 
 const utf8Decoder = new TextDecoder();
@@ -597,49 +586,6 @@ function measureTick(
 }
 
 /**
- * Measures sub-microsecond pure functions via batching to overcome 1us clock
- * quantization. Deliberately reports only mean/p50 and Ops/s (never batch-averaged p99).
- */
-function measureMicro(
-  name: string,
-  fn: () => number,
-  options: { warmup: number; samples: number; batchSize: number },
-): MicroBenchmarkResult {
-  let sink = 0;
-  for (let i = 0; i < options.warmup; i += 1) {
-    sink += fn();
-  }
-
-  const batchMeans = new Float64Array(options.samples);
-  for (let s = 0; s < options.samples; s += 1) {
-    const start = GLib.get_monotonic_time();
-    for (let b = 0; b < options.batchSize; b += 1) {
-      sink += fn();
-    }
-    batchMeans[s] = (GLib.get_monotonic_time() - start) / options.batchSize;
-  }
-
-  if (sink === Number.NEGATIVE_INFINITY) {
-    print('unreachable');
-  }
-
-  const sorted = Array.from(batchMeans).sort((a, b) => a - b);
-  let totalMean = 0;
-  for (let i = 0; i < batchMeans.length; i += 1) {
-    totalMean += batchMeans[i] ?? 0;
-  }
-  const meanUs = totalMean / options.samples;
-
-  return {
-    name,
-    ops: options.samples * options.batchSize,
-    meanUs: round(meanUs, 3),
-    p50Us: round(percentile(sorted, 50), 3),
-    opsPerSec: meanUs > 0 ? Math.round(1_000_000 / meanUs) : 0,
-  };
-}
-
-/**
  * Runs a two-checkpoint window lifecycle soak so JIT compilation and SpiderMonkey's
  * dynamic nursery stabilize before measuring retained memory slope (bytes/cycle).
  */
@@ -722,47 +668,23 @@ function runSoakBenchmark(
 }
 
 function runSuite(): BenchReport {
-  // 1. Measure isolated idle memory before hot loops warm unrelated paths.
+  // 1. Measure idle memory for 6 and 50 open windows before hot loops run.
   const idleMemory: IdleMemorySample[] = [measureIdleMemory(6), measureIdleMemory(50)];
   const processMemory = readProcessMemory();
 
-  // 2. Two-checkpoint lifecycle soak before tight microbenchmarks expand SpiderMonkey's nursery.
+  // 2. Long-session open/tile/swap/float/close leak check.
   const soak = runSoakBenchmark(1000, 5000, 15000);
 
-  // 3. Single-tick compositor benchmarks (batchSize = 1) with deterministic FFI counters.
-  const tickBenchmarks: TickBenchmarkResult[] = [];
-
-  const steadyEnv = createBenchEnvironment(6, 1);
-  const steadyExt = attachExtension(steadyEnv);
-  tickBenchmarks.push(
-    measureTick(
-      'reflow: steady-state no-op (6 windows)',
-      steadyEnv,
-      () => {
-        steadyExt.controller.reflow();
-        return steadyEnv.windows.length;
-      },
-      {
-        warmup: 500,
-        samples: 2000,
-        verifyFfi: (c) => {
-          if (c.frameWrites !== 0) {
-            throw new Error(`Expected 0 frameWrites on steady-state no-op, got ${c.frameWrites}`);
-          }
-        },
-      },
-    ),
-  );
-  steadyExt.destroy();
-
+  // 3. Single-call window retiling speed + GNOME call counts.
+  const retileBenchmarks: TickBenchmarkResult[] = [];
   const toggleLayouts: readonly [LayoutKey, LayoutKey] = ['tall', 'wide'];
 
   const active6Env = createBenchEnvironment(6, 1);
   const active6Ext = attachExtension(active6Env);
   let toggleIdx6 = 0;
-  tickBenchmarks.push(
+  retileBenchmarks.push(
     measureTick(
-      'selectLayout: active switch (6 windows)',
+      'Switch layout (6 windows)',
       active6Env,
       () => {
         toggleIdx6 = 1 - toggleIdx6;
@@ -786,9 +708,9 @@ function runSuite(): BenchReport {
   const active12Env = createBenchEnvironment(12, 2);
   const active12Ext = attachExtension(active12Env);
   let toggleIdx12 = 0;
-  tickBenchmarks.push(
+  retileBenchmarks.push(
     measureTick(
-      'selectLayout: active switch (12 windows, 2 monitors)',
+      'Switch layout (12 windows, 2 monitors)',
       active12Env,
       () => {
         toggleIdx12 = 1 - toggleIdx12;
@@ -809,12 +731,35 @@ function runSuite(): BenchReport {
   );
   active12Ext.destroy();
 
+  const steadyEnv = createBenchEnvironment(6, 1);
+  const steadyExt = attachExtension(steadyEnv);
+  retileBenchmarks.push(
+    measureTick(
+      'Reflow when nothing moved (6 windows)',
+      steadyEnv,
+      () => {
+        steadyExt.controller.reflow();
+        return steadyEnv.windows.length;
+      },
+      {
+        warmup: 500,
+        samples: 2000,
+        verifyFfi: (c) => {
+          if (c.frameWrites !== 0) {
+            throw new Error(`Expected 0 frameWrites on steady-state no-op, got ${c.frameWrites}`);
+          }
+        },
+      },
+    ),
+  );
+  steadyExt.destroy();
+
   const burstEnv = createBenchEnvironment(6, 1);
   const burstExt = attachExtension(burstEnv);
   const burstWin = burstEnv.windows[0];
-  tickBenchmarks.push(
+  retileBenchmarks.push(
     measureTick(
-      'signals: 1,000-event burst coalescing',
+      '1,000 rapid move/resize events',
       burstEnv,
       () => {
         for (let i = 0; i < 1000; i += 1) {
@@ -838,66 +783,11 @@ function runSuite(): BenchReport {
   );
   burstExt.destroy();
 
-  // 3. Sub-microsecond pure-engine microbenchmarks (batched).
-  const microBenchmarks: MicroBenchmarkResult[] = [];
-
-  const layoutIds = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'];
-  const ultrawide: Rect = { x: 0, y: 32, width: 2560, height: 1408 };
-  const allLayouts = DEFAULT_LAYOUT_CYCLE.map((key) => getLayout(key));
-  microBenchmarks.push(
-    measureMicro(
-      'layouts: all 6 layouts (6 windows)',
-      () => {
-        let total = 0;
-        for (const layout of allLayouts) {
-          total += layout.assign(layoutIds, ultrawide, DEFAULT_LAYOUT_STATE).size;
-        }
-        return total;
-      },
-      { warmup: 400, samples: 100, batchSize: 100 },
-    ),
-  );
-
-  const sampleRects = Array.from(
-    getLayout('tall')
-      .assign(
-        Array.from({ length: 12 }, (_, i) => `w${i}`),
-        ultrawide,
-        DEFAULT_LAYOUT_STATE,
-      )
-      .values(),
-  );
-  const gaps = { innerGap: 8, outerGap: 8 };
-  microBenchmarks.push(
-    measureMicro(
-      'frameApplier: computeWindowFrame (12 tiles)',
-      () => {
-        let sum = 0;
-        for (const rect of sampleRects) {
-          sum += computeWindowFrame(rect, ultrawide, gaps).width;
-        }
-        return sum;
-      },
-      { warmup: 500, samples: 100, batchSize: 250 },
-    ),
-  );
-
-  const existing24 = Array.from({ length: 24 }, (_, i) => `w${24 - i}`);
-  const visible24 = Array.from({ length: 24 }, (_, i) => `w${i + 2}`);
-  microBenchmarks.push(
-    measureMicro(
-      'windowOrder: reconcileWindowOrder (24 windows)',
-      () => reconcileWindowOrder(existing24, visible24).length,
-      { warmup: 500, samples: 100, batchSize: 250 },
-    ),
-  );
-
   return {
     runtime: formatGjsVersion(System.version),
     processMemory,
     idleMemory,
-    tickBenchmarks,
-    microBenchmarks,
+    retileBenchmarks,
     soak,
   };
 }
@@ -913,45 +803,35 @@ function formatFfiBreakdown(c: FfiCounts): string {
 
 function formatMarkdown(report: BenchReport): string {
   const lines = [
-    `## Gnomeethyst GJS Benchmarks (\`${report.runtime}\`)`,
+    `## Gnomeethyst Benchmarks (\`${report.runtime}\`)`,
     '',
-    '### Idle Memory Footprint (isolated from Shell host, post-GC)',
+    '### Idle Memory Usage (post-GC)',
     '',
-    '| Managed Windows | Idle Delta: GC Heap (KiB) | Idle Delta: JS Malloc (KiB) | Post-`destroy()` GC Delta (KiB) | Post-`destroy()` Malloc Delta (KiB) |',
+    '| Open Windows | Idle JS Heap (KiB) | Idle Malloc (KiB) | Left After Disable: Heap (KiB) | Left After Disable: Malloc (KiB) |',
     '| ---: | ---: | ---: | ---: | ---: |',
     ...report.idleMemory.map(
       (m) =>
         `| ${m.windowCount} | ${formatSigned(m.idleDelta.gcHeapKb)} | ${formatSigned(m.idleDelta.mallocKb)} | ${formatSigned(m.afterDestroyDelta.gcHeapKb)} | ${formatSigned(m.afterDestroyDelta.mallocKb)} |`,
     ),
     '',
-    '### Compositor-Tick Latency & Shell FFI Calls (single-op, unbatched)',
+    '### Window Retiling Speed',
     '',
-    '| Scenario | Mean (µs) | p50 (µs) | p95 (µs) | p99 (µs) | Max (µs) | Shell FFI / op (`t`/`r`/`w`/`q`) | GCs (m/M) |',
+    '| Scenario | Mean (µs) | p50 (µs) | p95 (µs) | p99 (µs) | Max (µs) | GNOME Calls / op (`t`/`r`/`w`/`q`) | GCs (m/M) |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
-    ...report.tickBenchmarks.map(
+    ...report.retileBenchmarks.map(
       (b) =>
         `| ${b.name} | ${b.meanUs.toFixed(2)} | ${b.p50Us.toFixed(2)} | ${b.p95Us.toFixed(2)} | ${b.p99Us.toFixed(2)} | ${b.maxUs.toFixed(2)} | ${formatFfiBreakdown(b.ffiPerOp)} | ${b.minorGCs}/${b.majorGCs} |`,
     ),
     '',
-    '_FFI legend: `t` = GLib timer calls (`setTimeout`/`clearTimeout`), `r` = `get_frame_rect`, `w` = `move_resize_frame`/`unmaximize`, `q` = workspace/monitor queries._',
+    '_Calls legend: `t` = timers, `r` = window size reads, `w` = window move/resize calls, `q` = workspace/monitor lookups._',
     '',
-    '### Pure Engine Throughput (batched)',
+    '### Long-Session Memory Leak Check',
     '',
-    '| Microbenchmark | Mean (µs/op) | p50 (µs/op) | Ops/s |',
-    '| --- | ---: | ---: | ---: |',
-    ...report.microBenchmarks.map(
-      (b) =>
-        `| ${b.name} | ${b.meanUs.toFixed(3)} | ${b.p50Us.toFixed(3)} | ${b.opsPerSec.toLocaleString('en-US')} |`,
-    ),
-    '',
-    '### Long-Session Lifecycle Soak (two-checkpoint leak slope)',
-    '',
-    `- **Measured window**: ${report.soak.measuredCycles.toLocaleString('en-US')} create/tile/swap/float/close cycles (after ${(report.soak.warmupCycles + report.soak.checkpoint1Cycles).toLocaleString('en-US')} warmup cycles)`,
-    `- **Duration**: ${report.soak.totalMs} ms (${report.soak.meanUsPerCycle} µs/cycle)`,
-    `- **Retained GC heap slope**: ${formatSigned(report.soak.gcBytesPerCycle, 2)} B/cycle (${formatSigned(report.soak.gcHeapDeltaKb)} KiB over ${report.soak.measuredCycles.toLocaleString('en-US')} cycles)`,
-    `- **Retained malloc slope**: ${formatSigned(report.soak.mallocBytesPerCycle, 2)} B/cycle (${formatSigned(report.soak.mallocDeltaKb)} KiB over ${report.soak.measuredCycles.toLocaleString('en-US')} cycles)`,
-    `- **GCs during soak**: ${report.soak.minorGCs} minor, ${report.soak.majorGCs} major | **Leaked window handlers**: ${report.soak.leakedWindowHandlers}`,
-    `- **Idle GJS process memory (baseline context)**: RssAnon ${report.processMemory.rssAnonKb} KiB, VmRSS ${report.processMemory.vmRssKb} KiB`,
+    `- **Workload**: ${report.soak.measuredCycles.toLocaleString('en-US')} window open/tile/swap/float/close cycles (after ${(report.soak.warmupCycles + report.soak.checkpoint1Cycles).toLocaleString('en-US')} warmup cycles)`,
+    `- **Speed**: ${report.soak.totalMs} ms (${report.soak.meanUsPerCycle} µs/cycle)`,
+    `- **Memory growth**: ${formatSigned(report.soak.gcBytesPerCycle, 2)} B/cycle heap (${formatSigned(report.soak.gcHeapDeltaKb)} KiB), ${formatSigned(report.soak.mallocBytesPerCycle, 2)} B/cycle malloc (${formatSigned(report.soak.mallocDeltaKb)} KiB)`,
+    `- **GC runs**: ${report.soak.minorGCs} minor, ${report.soak.majorGCs} major | **Leaked window listeners**: ${report.soak.leakedWindowHandlers}`,
+    `- **Idle GJS process memory**: RssAnon ${report.processMemory.rssAnonKb} KiB, VmRSS ${report.processMemory.vmRssKb} KiB`,
   ];
   return lines.join('\n');
 }
@@ -959,23 +839,22 @@ function formatMarkdown(report: BenchReport): string {
 function formatTerminal(report: BenchReport): string {
   const pad = (value: string, width: number, right = false) =>
     right ? value.padStart(width) : value.padEnd(width);
-  const tickWidth = Math.max(28, ...report.tickBenchmarks.map((b) => b.name.length));
-  const microWidth = Math.max(28, ...report.microBenchmarks.map((b) => b.name.length));
+  const nameWidth = Math.max(28, ...report.retileBenchmarks.map((b) => b.name.length));
 
-  const tickHeader = [
-    pad('Compositor-Tick Scenario (single-op)', tickWidth),
+  const header = [
+    pad('Window Retiling Scenario', nameWidth),
     pad('Mean', 8, true),
     pad('p50', 8, true),
     pad('p95', 8, true),
     pad('p99', 8, true),
     pad('Max', 8, true),
-    pad('FFI (t/r/w/q)', 22, true),
+    pad('GNOME Calls (t/r/w/q)', 22, true),
     pad('GC(m/M)', 9, true),
   ].join('  ');
 
-  const tickRows = report.tickBenchmarks.map((b) =>
+  const rows = report.retileBenchmarks.map((b) =>
     [
-      pad(b.name, tickWidth),
+      pad(b.name, nameWidth),
       pad(b.meanUs.toFixed(1), 8, true),
       pad(b.p50Us.toFixed(1), 8, true),
       pad(b.p95Us.toFixed(1), 8, true),
@@ -986,43 +865,23 @@ function formatTerminal(report: BenchReport): string {
     ].join('  '),
   );
 
-  const microHeader = [
-    pad('Pure Engine Microbenchmark (batched)', microWidth),
-    pad('Mean µs', 10, true),
-    pad('p50 µs', 10, true),
-    pad('Ops/s', 12, true),
-  ].join('  ');
-
-  const microRows = report.microBenchmarks.map((b) =>
-    [
-      pad(b.name, microWidth),
-      pad(b.meanUs.toFixed(3), 10, true),
-      pad(b.p50Us.toFixed(3), 10, true),
-      pad(b.opsPerSec.toLocaleString('en-US'), 12, true),
-    ].join('  '),
-  );
-
   return [
     `Gnomeethyst Benchmarks (${report.runtime})`,
-    '='.repeat(tickHeader.length),
-    'Idle Memory Footprint (isolated from Shell host, post-GC):',
+    '='.repeat(header.length),
+    'Idle Memory Usage (post-GC):',
     ...report.idleMemory.map(
       (m) =>
-        `  ${String(m.windowCount).padStart(2)} windows: idle delta gcHeap ${formatSigned(m.idleDelta.gcHeapKb)} KiB, malloc ${formatSigned(m.idleDelta.mallocKb)} KiB | post-destroy gcHeap ${formatSigned(m.afterDestroyDelta.gcHeapKb)} KiB, malloc ${formatSigned(m.afterDestroyDelta.mallocKb)} KiB`,
+        `  ${String(m.windowCount).padStart(2)} windows: idle heap ${formatSigned(m.idleDelta.gcHeapKb)} KiB, malloc ${formatSigned(m.idleDelta.mallocKb)} KiB | after disable: heap ${formatSigned(m.afterDestroyDelta.gcHeapKb)} KiB, malloc ${formatSigned(m.afterDestroyDelta.mallocKb)} KiB`,
     ),
     '',
-    `${tickHeader}  (µs)`,
-    '-'.repeat(tickHeader.length),
-    ...tickRows,
+    `${header}  (µs)`,
+    '-'.repeat(header.length),
+    ...rows,
     '',
-    microHeader,
-    '-'.repeat(microHeader.length),
-    ...microRows,
-    '',
-    `Soak (${report.soak.measuredCycles.toLocaleString('en-US')} cycles after ${(report.soak.warmupCycles + report.soak.checkpoint1Cycles).toLocaleString('en-US')} warmup):`,
-    `  time: ${report.soak.totalMs} ms (${report.soak.meanUsPerCycle} µs/cycle)`,
-    `  retained slope (post-GC): gcHeap ${formatSigned(report.soak.gcBytesPerCycle, 2)} B/cycle (${formatSigned(report.soak.gcHeapDeltaKb)} KiB), malloc ${formatSigned(report.soak.mallocBytesPerCycle, 2)} B/cycle (${formatSigned(report.soak.mallocDeltaKb)} KiB)`,
-    `  GCs: ${report.soak.minorGCs} minor, ${report.soak.majorGCs} major | leaked handlers: ${report.soak.leakedWindowHandlers} | idle GJS process: RssAnon ${report.processMemory.rssAnonKb} KiB, VmRSS ${report.processMemory.vmRssKb} KiB`,
+    `Long-Session Leak Check (${report.soak.measuredCycles.toLocaleString('en-US')} cycles after ${(report.soak.warmupCycles + report.soak.checkpoint1Cycles).toLocaleString('en-US')} warmup):`,
+    `  speed: ${report.soak.totalMs} ms (${report.soak.meanUsPerCycle} µs/cycle)`,
+    `  memory growth: heap ${formatSigned(report.soak.gcBytesPerCycle, 2)} B/cycle (${formatSigned(report.soak.gcHeapDeltaKb)} KiB), malloc ${formatSigned(report.soak.mallocBytesPerCycle, 2)} B/cycle (${formatSigned(report.soak.mallocDeltaKb)} KiB)`,
+    `  GC runs: ${report.soak.minorGCs} minor, ${report.soak.majorGCs} major | leaked listeners: ${report.soak.leakedWindowHandlers} | idle GJS process: RssAnon ${report.processMemory.rssAnonKb} KiB, VmRSS ${report.processMemory.vmRssKb} KiB`,
   ].join('\n');
 }
 

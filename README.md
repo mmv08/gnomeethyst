@@ -142,12 +142,11 @@ npm run --silent bench:json      # Machine-readable JSON snapshot
 npm run --silent bench:markdown  # Markdown table (also published in CI job summaries)
 ```
 
-The suite measures:
+The suite focuses on what matters in daily use:
 
-- **Idle memory footprint** (isolated from the fake Shell host after warmup, for 6 and 50 tiled windows, plus post-`destroy()` teardown residual across SpiderMonkey `gcBytes` and `mallocBytes`)
-- **Single-tick compositor latency** (`mean`, `p50`, `p95`, `p99`, `max` unbatched) and **deterministic Shell/GLib FFI call counts** (timers, frame reads/writes, workspace/monitor queries) for steady-state no-op reflows, active layout switches (6 windows and 12 windows / 2 monitors), and 1,000-event signal bursts
-- **Pure-engine throughput** (batched `mean`/`p50`/`Ops/s` for layouts, frame snapping, and order reconciliation)
-- **Two-checkpoint lifecycle soak** (15,000 create/tile/swap/float/close cycles after 6,000 warmup cycles) measuring retained memory slope (`B/cycle`) and asserting zero leaked signal handlers
+- **Idle memory usage** — memory added while sitting idle with 6 or 50 open windows, plus cleanup after disabling the extension
+- **Window retiling speed** — single-call retiling time and GNOME call count when switching layouts (6 windows, and 12 windows across 2 monitors), checking an already-tiled desktop, or handling 1,000 rapid move/resize events
+- **Long-session leak check** — 15,000 window open/tile/swap/float/close cycles verifying memory stays flat and no window listeners leak
 
 For live Wayland/Mutter compositor overhead (which synthetic benchmarks cannot capture), inspect the running `gnome-shell` process before and after enabling the extension:
 
