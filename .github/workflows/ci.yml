@@ -5,6 +5,10 @@ on:
     branches: [master]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 permissions:
   contents: read
 
@@ -12,6 +16,7 @@ jobs:
   verify:
     name: Format, lint, test, and build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Check out repository
@@ -43,5 +48,14 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Validate GSettings schema
+        run: glib-compile-schemas --strict --dry-run schemas
+
       - name: Build
         run: npm run build
+
+      - name: Verify extension bundle
+        run: |
+          node --check dist/extension.js
+          test -f dist/metadata.json
+          test -f dist/schemas/gschemas.compiled
