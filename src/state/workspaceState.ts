@@ -1,4 +1,4 @@
-import { DEFAULT_LAYOUT_CYCLE } from '../layouts/registry';
+import { DEFAULT_LAYOUT_KEY } from '../layouts/registry';
 import type { LayoutKey } from '../layouts/types';
 
 /**
@@ -34,7 +34,7 @@ export class WorkspaceStateStore {
     let state = this.scopes.get(key);
     if (!state) {
       state = {
-        layoutKey: DEFAULT_LAYOUT_CYCLE[0]!,
+        layoutKey: DEFAULT_LAYOUT_KEY,
         orderedWindowIds: [],
         floatingWindowIds: new Set(),
       };
