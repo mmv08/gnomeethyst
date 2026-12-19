@@ -142,7 +142,7 @@ npm run --silent bench:json      # Machine-readable JSON snapshot
 npm run --silent bench:markdown  # Markdown table (also published in CI job summaries)
 ```
 
-The suite measures steady-state no-op reflows, active multi-window / multi-monitor layout switches, 1,000-event signal bursts, pure layout/frame/order hot paths, minor/major GC pressure per 1,000 operations, and a 5,000-cycle window lifecycle soak checking retained GC heap and zero leaked signal handlers.
+The suite measures idle memory footprint (empty GJS baseline, 6-window enabled idle delta, and post-`destroy()` residual across SpiderMonkey `gcBytes`, `mallocBytes`, `RssAnon`, and `VmRSS`), steady-state no-op reflows, active multi-window / multi-monitor layout switches, 1,000-event signal bursts, pure layout/frame/order hot paths, minor/major GC pressure per 1,000 operations, and a 5,000-cycle window lifecycle soak checking retained GC heap and zero leaked signal handlers.
 
 For live Wayland/Mutter compositor overhead (which synthetic benchmarks cannot capture), inspect the running `gnome-shell` process before and after enabling the extension:
 

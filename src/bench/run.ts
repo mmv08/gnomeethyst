@@ -41,9 +41,24 @@ type SoakResult = {
   leakedWindowHandlers: number;
 };
 
+type MemorySnapshot = {
+  gcHeapKb: number;
+  mallocKb: number;
+  rssAnonKb: number;
+  vmRssKb: number;
+};
+
+type IdleMemoryResult = {
+  windowCount: number;
+  baseline: MemorySnapshot;
+  idle: MemorySnapshot;
+  idleDelta: MemorySnapshot;
+  afterDestroyDelta: MemorySnapshot;
+};
+
 type BenchReport = {
   runtime: string;
-  rssKb: number;
+  idleMemory: IdleMemoryResult;
   benchmarks: TimingResult[];
   soak: SoakResult;
 };
@@ -282,11 +297,67 @@ function formatGjsVersion(version: number): string {
 
 const utf8Decoder = new TextDecoder();
 
-function readRssKb(): number {
+function readProcessMemoryKb(): { vmRssKb: number; rssAnonKb: number } {
   const [ok, bytes] = GLib.file_get_contents('/proc/self/status');
-  if (!ok) return 0;
+  if (!ok) return { vmRssKb: 0, rssAnonKb: 0 };
   const text = utf8Decoder.decode(bytes);
-  return Number(text.match(/^VmRSS:\s+(\d+)\s+kB/m)?.[1] ?? 0);
+  return {
+    vmRssKb: Number(text.match(/^VmRSS:\s+(\d+)\s+kB/m)?.[1] ?? 0),
+    rssAnonKb: Number(text.match(/^RssAnon:\s+(\d+)\s+kB/m)?.[1] ?? 0),
+  };
+}
+
+function readRssKb(): number {
+  return readProcessMemoryKb().vmRssKb;
+}
+
+function readMemorySnapshot(): MemorySnapshot {
+  const gc = readMemoryInfo();
+  const proc = readProcessMemoryKb();
+  return {
+    gcHeapKb: round(gc.gcBytes / 1024, 1),
+    mallocKb: round(gc.mallocBytes / 1024, 1),
+    rssAnonKb: proc.rssAnonKb,
+    vmRssKb: proc.vmRssKb,
+  };
+}
+
+function diffMemorySnapshot(after: MemorySnapshot, before: MemorySnapshot): MemorySnapshot {
+  return {
+    gcHeapKb: round(after.gcHeapKb - before.gcHeapKb, 1),
+    mallocKb: round(after.mallocKb - before.mallocKb, 1),
+    rssAnonKb: after.rssAnonKb - before.rssAnonKb,
+    vmRssKb: after.vmRssKb - before.vmRssKb,
+  };
+}
+
+function measureIdleMemory(windowCount: number): IdleMemoryResult {
+  // Prime snapshot helpers so one-time setup is excluded from the extension's idle delta.
+  readMemorySnapshot();
+
+  settleGc();
+  const baseline = readMemorySnapshot();
+
+  let harness: ReturnType<typeof createBenchHarness> | null = createBenchHarness(windowCount, 1);
+  settleGc();
+  const idle = readMemorySnapshot();
+  const liveCount = harness.windows.length;
+  if (liveCount !== windowCount) {
+    throw new Error(`Expected ${windowCount} live windows, found ${liveCount}`);
+  }
+
+  harness.controller.destroy();
+  harness = null;
+  settleGc();
+  const afterDestroy = readMemorySnapshot();
+
+  return {
+    windowCount,
+    baseline,
+    idle,
+    idleDelta: diffMemorySnapshot(idle, baseline),
+    afterDestroyDelta: diffMemorySnapshot(afterDestroy, baseline),
+  };
 }
 
 function readMemoryInfo(): GcMemoryInfo {
@@ -450,6 +521,8 @@ function runSoakBenchmark(cycles: number): SoakResult {
 }
 
 function runSuite(): BenchReport {
+  // Measure idle memory before hot loops warm the JIT or expand allocator pools.
+  const idleMemory = measureIdleMemory(6);
   const benchmarks: TimingResult[] = [];
 
   // 1. Most frequent background event: steady-state no-op reflow.
@@ -578,15 +651,30 @@ function runSuite(): BenchReport {
 
   return {
     runtime: formatGjsVersion(System.version),
-    rssKb: readRssKb(),
+    idleMemory,
     benchmarks,
     soak,
   };
 }
 
+function formatSignedKb(value: number): string {
+  return `${value > 0 ? '+' : ''}${value}`;
+}
+
 function formatMarkdown(report: BenchReport): string {
+  const mem = report.idleMemory;
   const lines = [
     `## Gnomeethyst GJS Benchmarks (\`${report.runtime}\`)`,
+    '',
+    `### Idle Memory Footprint (${mem.windowCount} tiled windows, post-GC)`,
+    '',
+    '| Snapshot | SpiderMonkey GC Heap (KiB) | JS Malloc (KiB) | Private Anon RSS (KiB) | Process VmRSS (KiB) |',
+    '| --- | ---: | ---: | ---: | ---: |',
+    `| Empty GJS baseline | ${mem.baseline.gcHeapKb.toFixed(1)} | ${mem.baseline.mallocKb.toFixed(1)} | ${mem.baseline.rssAnonKb} | ${mem.baseline.vmRssKb} |`,
+    `| Extension idle (${mem.windowCount} windows) | ${mem.idle.gcHeapKb.toFixed(1)} (${formatSignedKb(mem.idleDelta.gcHeapKb)}) | ${mem.idle.mallocKb.toFixed(1)} (${formatSignedKb(mem.idleDelta.mallocKb)}) | ${mem.idle.rssAnonKb} (${formatSignedKb(mem.idleDelta.rssAnonKb)}) | ${mem.idle.vmRssKb} (${formatSignedKb(mem.idleDelta.vmRssKb)}) |`,
+    `| Post-\`destroy()\` delta vs baseline | ${formatSignedKb(mem.afterDestroyDelta.gcHeapKb)} | ${formatSignedKb(mem.afterDestroyDelta.mallocKb)} | ${formatSignedKb(mem.afterDestroyDelta.rssAnonKb)} | ${formatSignedKb(mem.afterDestroyDelta.vmRssKb)} |`,
+    '',
+    '### CPU Latency & GC Pressure',
     '',
     '| Benchmark | Mean (µs) | p50 (µs) | p95 (µs) | p99 (µs) | Ops/s | Minor GCs / 1k ops | Major GCs |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
@@ -601,7 +689,7 @@ function formatMarkdown(report: BenchReport): string {
     `- **Duration**: ${report.soak.totalMs} ms (${report.soak.meanUsPerCycle} µs/cycle)`,
     `- **Retained GC heap delta (post-GC)**: ${report.soak.gcBytesDeltaKb} KiB`,
     `- **Retained malloc delta (post-GC)**: ${report.soak.mallocBytesDeltaKb} KiB`,
-    `- **Process RSS delta**: ${report.soak.rssDeltaKb} KiB (final RSS: ${report.rssKb} KiB)`,
+    `- **Process RSS delta**: ${report.soak.rssDeltaKb} KiB`,
     `- **GCs triggered**: ${report.soak.minorGCs} minor, ${report.soak.majorGCs} major`,
     `- **Leaked window handlers**: ${report.soak.leakedWindowHandlers}`,
   ];
@@ -612,6 +700,7 @@ function formatTerminal(report: BenchReport): string {
   const pad = (value: string, width: number, right = false) =>
     right ? value.padStart(width) : value.padEnd(width);
   const nameWidth = Math.max(24, ...report.benchmarks.map((b) => b.name.length));
+  const mem = report.idleMemory;
 
   const header = [
     pad('Benchmark', nameWidth),
@@ -640,6 +729,11 @@ function formatTerminal(report: BenchReport): string {
   return [
     `Gnomeethyst Benchmarks (${report.runtime})`,
     '='.repeat(header.length),
+    `Idle Memory (${mem.windowCount} tiled windows, post-GC):`,
+    `  baseline:      gcHeap ${mem.baseline.gcHeapKb.toFixed(1)} KiB, malloc ${mem.baseline.mallocKb.toFixed(1)} KiB, RssAnon ${mem.baseline.rssAnonKb} KiB, VmRSS ${mem.baseline.vmRssKb} KiB`,
+    `  idle:          gcHeap ${mem.idle.gcHeapKb.toFixed(1)} KiB (${formatSignedKb(mem.idleDelta.gcHeapKb)}), malloc ${mem.idle.mallocKb.toFixed(1)} KiB (${formatSignedKb(mem.idleDelta.mallocKb)}), RssAnon ${mem.idle.rssAnonKb} KiB (${formatSignedKb(mem.idleDelta.rssAnonKb)}), VmRSS ${mem.idle.vmRssKb} KiB (${formatSignedKb(mem.idleDelta.vmRssKb)})`,
+    `  after destroy: gcHeap ${formatSignedKb(mem.afterDestroyDelta.gcHeapKb)} KiB, malloc ${formatSignedKb(mem.afterDestroyDelta.mallocKb)} KiB, RssAnon ${formatSignedKb(mem.afterDestroyDelta.rssAnonKb)} KiB, VmRSS ${formatSignedKb(mem.afterDestroyDelta.vmRssKb)} KiB`,
+    '',
     header,
     '-'.repeat(header.length),
     ...rows,
