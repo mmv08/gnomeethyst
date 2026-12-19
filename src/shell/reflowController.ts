@@ -74,7 +74,7 @@ type FocusedScopeContext<TWindow extends ReflowWindow> = {
   workspaceIndex: number;
   monitorIndex: number;
   orderedIds: string[];
-  windows: TWindow[];
+  windowsById: Map<string, TWindow>;
 };
 
 function copyRect(rect: Rect): Rect {
@@ -227,7 +227,7 @@ export class ReflowController<
     if (!scope) return;
 
     const nextId = nextIdInOrder(scope.orderedIds, scope.focusedId, delta);
-    const nextWindow = nextId ? scope.windows.find((w) => windowId(w) === nextId) : undefined;
+    const nextWindow = nextId ? scope.windowsById.get(nextId) : undefined;
     if (nextWindow) this.host.activateWindow(nextWindow);
   }
 
@@ -298,26 +298,10 @@ export class ReflowController<
     try {
       for (const monitor of monitors) {
         const monitorIndex = monitor.index;
-        const windowsById = new Map<string, TWindow>();
-        const visibleIds: string[] = [];
-
-        for (const window of workspaceWindows) {
-          if (
-            window.get_monitor() !== monitorIndex ||
-            !shouldManageWindow(window, this.host.normalWindowType)
-          ) {
-            continue;
-          }
-          const id = windowId(window);
-          if (this.state.isFloating(id)) continue;
-          windowsById.set(id, window);
-          visibleIds.push(id);
-        }
-
-        const orderedIds = reconcileWindowOrder(
-          this.state.getOrder(workspaceIndex, monitorIndex),
-          visibleIds,
-        );
+        const windowsById = this.tiledWindowsById(workspaceWindows, monitorIndex);
+        const orderedIds = reconcileWindowOrder(this.state.getOrder(workspaceIndex, monitorIndex), [
+          ...windowsById.keys(),
+        ]);
         this.state.setOrder(workspaceIndex, monitorIndex, orderedIds);
 
         if (orderedIds.length === 0) continue;
@@ -428,26 +412,10 @@ export class ReflowController<
 
     const workspace = this.host.workspaceManager.get_active_workspace();
     const workspaceIndex = this.host.workspaceManager.get_active_workspace_index();
-    const windows: TWindow[] = [];
-    const visibleIds: string[] = [];
-
-    for (const window of workspace.list_windows()) {
-      if (
-        window.get_monitor() !== monitorIndex ||
-        !shouldManageWindow(window, this.host.normalWindowType)
-      ) {
-        continue;
-      }
-      const id = windowId(window);
-      if (this.state.isFloating(id)) continue;
-      windows.push(window);
-      visibleIds.push(id);
-    }
-
-    const orderedIds = reconcileWindowOrder(
-      this.state.getOrder(workspaceIndex, monitorIndex),
-      visibleIds,
-    );
+    const windowsById = this.tiledWindowsById(workspace.list_windows(), monitorIndex);
+    const orderedIds = reconcileWindowOrder(this.state.getOrder(workspaceIndex, monitorIndex), [
+      ...windowsById.keys(),
+    ]);
     this.state.setOrder(workspaceIndex, monitorIndex, orderedIds);
 
     return {
@@ -456,7 +424,25 @@ export class ReflowController<
       workspaceIndex,
       monitorIndex,
       orderedIds,
-      windows,
+      windowsById,
     };
+  }
+
+  private tiledWindowsById(
+    workspaceWindows: readonly TWindow[],
+    monitorIndex: number,
+  ): Map<string, TWindow> {
+    const windowsById = new Map<string, TWindow>();
+    for (const window of workspaceWindows) {
+      if (
+        window.get_monitor() !== monitorIndex ||
+        !shouldManageWindow(window, this.host.normalWindowType)
+      ) {
+        continue;
+      }
+      const id = windowId(window);
+      if (!this.state.isFloating(id)) windowsById.set(id, window);
+    }
+    return windowsById;
   }
 }

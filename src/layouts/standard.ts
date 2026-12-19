@@ -19,11 +19,6 @@ function createPanedLayout(options: {
     assign(windowIds, workArea, state) {
       const assignments = new Map<string, Rect>();
       if (windowIds.length === 0) return assignments;
-      if (windowIds.length === 1) {
-        const onlyId = windowIds[0];
-        if (onlyId !== undefined) assignments.set(onlyId, { ...workArea });
-        return assignments;
-      }
 
       const mainCount = Math.min(windowIds.length, clampMainPaneCount(state.mainPaneCount));
       const mainIds = windowIds.slice(0, mainCount);
@@ -81,10 +76,6 @@ export const fullscreenLayout: DynamicLayout = {
   key: 'fullscreen',
   name: 'Fullscreen',
   assign(windowIds, workArea) {
-    const assignments = new Map<string, Rect>();
-    for (const id of windowIds) {
-      assignments.set(id, { ...workArea });
-    }
-    return assignments;
+    return new Map(windowIds.map((id) => [id, { ...workArea }]));
   },
 };
