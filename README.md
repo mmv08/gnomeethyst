@@ -126,9 +126,28 @@ npm run format        # Format with Biome
 npm run format:check  # Check formatting
 npm run lint          # Lint with Biome
 npm run typecheck     # Typecheck source and tests
-npm test              # Run Node built-in test suite
+npm run test          # Run Node built-in test suite
+npm run bench         # Run GJS (SpiderMonkey) latency, GC, and soak benchmarks
 npm run build         # Bundle extension and compile GSettings schema
 npm run pack          # Package release zip archive
+```
+
+## Benchmarks
+
+Benchmarks run on **GJS (SpiderMonkey)** — the same JavaScript engine GNOME Shell executes extensions on — using `GLib.get_monotonic_time()`, `System.gc()`, `System.dumpMemoryInfo()`, and `/proc/self/status` RSS.
+
+```bash
+npm run bench                    # Terminal table
+npm run --silent bench:json      # Machine-readable JSON snapshot
+npm run --silent bench:markdown  # Markdown table (also published in CI job summaries)
+```
+
+The suite measures steady-state no-op reflows, active multi-window / multi-monitor layout switches, 1,000-event signal bursts, pure layout/frame/order hot paths, minor/major GC pressure per 1,000 operations, and a 5,000-cycle window lifecycle soak checking retained GC heap and zero leaked signal handlers.
+
+For live Wayland/Mutter compositor overhead (which synthetic benchmarks cannot capture), inspect the running `gnome-shell` process before and after enabling the extension:
+
+```bash
+ps -o pid,pcpu,pmem,rss,etime -p "$(pidof gnome-shell)"
 ```
 
 ## Troubleshooting
