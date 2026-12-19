@@ -6,13 +6,18 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build and publish extension zip
+    name: Verify, build, and publish extension zip
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Check out repository
@@ -29,10 +34,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes libglib2.0-bin zip
 
-      - name: Install dependencies and build
+      - name: Install dependencies and verify
         run: |
           npm ci
-          npm run build
+          npm run verify
+          glib-compile-schemas --strict --dry-run schemas
+          node --check dist/extension.js
 
       - name: Package extension zip
         run: (cd dist && zip -r ../gnomeethyst@local.shell-extension.zip .)
