@@ -2,6 +2,7 @@
 node_modules/
 dist/
 dist-tests/
+dist-bench/
 *.zip
 
 # GNOME generated schema output

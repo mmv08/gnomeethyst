@@ -126,9 +126,33 @@ npm run format        # Format with Biome
 npm run format:check  # Check formatting
 npm run lint          # Lint with Biome
 npm run typecheck     # Typecheck source and tests
-npm test              # Run Node built-in test suite
+npm run test          # Run Node built-in test suite
+npm run bench         # Run GJS (SpiderMonkey) latency, GC, and soak benchmarks
 npm run build         # Bundle extension and compile GSettings schema
 npm run pack          # Package release zip archive
+```
+
+## Benchmarks
+
+Benchmarks run on **GJS (SpiderMonkey)** — the same JavaScript engine GNOME Shell executes extensions on — using `GLib.get_monotonic_time()`, `System.gc()`, `System.dumpMemoryInfo()`, and `/proc/self/status` RSS.
+
+```bash
+npm run bench                    # Terminal table
+npm run --silent bench:json      # Machine-readable JSON snapshot
+npm run --silent bench:markdown  # Markdown table (also published in CI job summaries)
+```
+
+The suite measures:
+
+- **Idle memory footprint** (isolated from the fake Shell host after warmup, for 6 and 50 tiled windows, plus post-`destroy()` teardown residual across SpiderMonkey `gcBytes` and `mallocBytes`)
+- **Single-tick compositor latency** (`mean`, `p50`, `p95`, `p99`, `max` unbatched) and **deterministic Shell/GLib FFI call counts** (timers, frame reads/writes, workspace/monitor queries) for steady-state no-op reflows, active layout switches (6 windows and 12 windows / 2 monitors), and 1,000-event signal bursts
+- **Pure-engine throughput** (batched `mean`/`p50`/`Ops/s` for layouts, frame snapping, and order reconciliation)
+- **Two-checkpoint lifecycle soak** (15,000 create/tile/swap/float/close cycles after 6,000 warmup cycles) measuring retained memory slope (`B/cycle`) and asserting zero leaked signal handlers
+
+For live Wayland/Mutter compositor overhead (which synthetic benchmarks cannot capture), inspect the running `gnome-shell` process before and after enabling the extension:
+
+```bash
+ps -o pid,pcpu,pmem,rss,etime -p "$(pidof gnome-shell)"
 ```
 
 ## Troubleshooting
