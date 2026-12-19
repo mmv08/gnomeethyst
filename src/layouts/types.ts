@@ -29,12 +29,7 @@ export type ManagedWindow = {
  * Built-in layout identifiers supported by the settings schema and registry.
  */
 export type LayoutKey =
-  | 'tall'
-  | 'fullscreen'
-  | 'wide'
-  | 'column'
-  | '3column-mid-focus'
-  | '5column-middle';
+  'tall' | 'fullscreen' | 'wide' | 'column' | '3column-mid-focus' | '5column-middle';
 
 /**
  * User-adjustable state shared by paned layouts.

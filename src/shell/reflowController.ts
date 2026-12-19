@@ -126,7 +126,7 @@ export class ReflowController {
     });
 
     global.get_window_actors().forEach((actor) => {
-      this.watchWindow(actor.metaWindow);
+      if (actor.metaWindow) this.watchWindow(actor.metaWindow);
     });
     this.scheduleReflow();
   }

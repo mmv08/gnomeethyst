@@ -1,6 +1,7 @@
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import esbuild from 'esbuild';
-import { copyFileSync, mkdirSync } from 'node:fs';
 
+rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 
 await esbuild.build({
@@ -9,7 +10,6 @@ await esbuild.build({
   outfile: 'dist/extension.js',
   format: 'esm',
   target: 'es2022',
-  sourcemap: 'inline',
   external: ['gi://*', 'resource://*'],
 });
 

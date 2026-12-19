@@ -62,18 +62,21 @@ export class PanelIndicator {
    * Adds operational menu items useful while iterating on a live Shell extension.
    */
   private addMenuItems(actions: PanelIndicatorActions): void {
+    const { menu } = this.button;
+    if (!(menu instanceof PopupMenu.PopupMenu)) return;
+
     const toggleTiling = new PopupMenu.PopupMenuItem('Toggle Tiling');
     toggleTiling.connect('activate', actions.onToggleTiling);
-    this.button.menu.addMenuItem(toggleTiling);
+    menu.addMenuItem(toggleTiling);
 
     const reflow = new PopupMenu.PopupMenuItem('Reflow Windows');
     reflow.connect('activate', actions.onReflow);
-    this.button.menu.addMenuItem(reflow);
+    menu.addMenuItem(reflow);
 
-    this.button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+    menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
     const disable = new PopupMenu.PopupMenuItem('Disable Gnomeethyst');
     disable.connect('activate', actions.onDisableExtension);
-    this.button.menu.addMenuItem(disable);
+    menu.addMenuItem(disable);
   }
 }
