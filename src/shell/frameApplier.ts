@@ -59,6 +59,14 @@ export type FrameApplicableWindow = Pick<
   | 'move_resize_frame'
 >;
 
+export function commitWindowFrame(window: FrameApplicableWindow, target: Rect): void {
+  if (window.maximizedHorizontally || window.maximizedVertically) {
+    window.unmaximize();
+  }
+
+  window.move_resize_frame(false, target.x, target.y, target.width, target.height);
+}
+
 export function applyWindowFrame(
   window: FrameApplicableWindow,
   rect: Rect,
@@ -72,10 +80,6 @@ export function applyWindowFrame(
     return false;
   }
 
-  if (window.maximizedHorizontally || window.maximizedVertically) {
-    window.unmaximize();
-  }
-
-  window.move_resize_frame(false, target.x, target.y, target.width, target.height);
+  commitWindowFrame(window, target);
   return true;
 }
