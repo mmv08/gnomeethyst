@@ -2,16 +2,13 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Keybindings } from './keybindings';
 import { GnomeethystSettings } from './settings';
-import { ReflowController } from './shell/reflowController';
+import { createGnomeKeybindingRegistrar, createGnomeShellHost } from './shell/gnomeShellHost';
 import { PanelIndicator } from './shell/panelIndicator';
+import { ReflowController } from './shell/reflowController';
 
 /**
  * GNOME Shell extension entrypoint.
- *
- * @remarks
- * GNOME calls `enable()` and `disable()` across live reloads. `enable()` is
- * intentionally guarded so a startup failure tears down partial Shell UI and
- * keybindings instead of leaving stale state until the next logout.
+ * `enable()` rolls back partial Shell UI and keybindings on startup error.
  */
 export default class GnomeethystExtension extends Extension {
   private settingsWrapper: GnomeethystSettings | null = null;
@@ -21,8 +18,9 @@ export default class GnomeethystExtension extends Extension {
 
   enable(): void {
     try {
-      this.settingsWrapper = new GnomeethystSettings(this.getSettings());
-      this.reflowController = new ReflowController(this.settingsWrapper);
+      const settings = this.getSettings();
+      this.settingsWrapper = new GnomeethystSettings(settings);
+      this.reflowController = new ReflowController(this.settingsWrapper, createGnomeShellHost());
       this.indicator = new PanelIndicator({
         onDisableExtension: () => Main.extensionManager.disableExtension(this.uuid),
         onReflow: () => this.reflowController?.forceReflow(),
@@ -32,7 +30,7 @@ export default class GnomeethystExtension extends Extension {
         this.indicator?.setLayoutName(layoutName, enabled);
       });
 
-      this.keybindings = new Keybindings(this.settingsWrapper, {
+      this.keybindings = new Keybindings(createGnomeKeybindingRegistrar(settings), {
         'cycle-layout-forward': () => this.reflowController?.cycleLayout(1),
         'cycle-layout-backward': () => this.reflowController?.cycleLayout(-1),
         'select-tall-layout': () => this.reflowController?.selectLayout('tall'),
