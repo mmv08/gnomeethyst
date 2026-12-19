@@ -1,0 +1,62 @@
+name: Release Extension
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish extension zip
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+
+      - name: Install system build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libglib2.0-bin zip
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package extension zip
+        run: (cd dist && zip -r ../gnomeethyst@local.shell-extension.zip .)
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            TITLE="$TAG"
+          else
+            TAG="latest"
+            TITLE="Latest"
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push -f origin "$TAG"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" gnomeethyst@local.shell-extension.zip --clobber
+            gh release edit "$TAG" --latest
+          else
+            gh release create "$TAG" gnomeethyst@local.shell-extension.zip \
+              --title "$TITLE" \
+              --generate-notes \
+              --latest
+          fi
